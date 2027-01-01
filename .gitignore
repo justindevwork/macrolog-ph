@@ -1,0 +1,20 @@
+# Local private context & skills (NEVER commit to public repo)
+.local-context/
+.aistudio/
+release/
+
+# Node & build outputs
+node_modules/
+dist/
+.vite/
+*.local
+*.local.css
+
+# Secrets & environment variables
+.env
+.env.*
+!.env.example
+
+# OS / IDE clutter
+.DS_Store
+Thumbs.db
