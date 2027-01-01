@@ -7,10 +7,10 @@ import {
 import { formatNumber } from "../utils.js";
 
 const ACTIVITY_LABELS = Object.freeze({
-  sedentary: "Sedentary (1.2× — desk job, little exercise)",
-  light: "Light (1.375× — 1–3 days/week)",
-  moderate: "Moderate (1.55× — 3–5 days/week)",
-  active: "Active (1.725× — 6–7 days/week)",
+  sedentary: "Sedentary — desk job, little exercise",
+  light: "Light — 1–3 days/week",
+  moderate: "Moderate — 3–5 days/week",
+  active: "Active — 6–7 days/week",
 });
 
 const DELTA_PRESETS = [

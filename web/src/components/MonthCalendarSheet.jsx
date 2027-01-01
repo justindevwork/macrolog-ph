@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { aggregateMonthCalendar } from "../../../core/weekly.js";
 import { apiGetMonthSummary } from "../api.js";
+import useSheetPresence from "../useSheetPresence.js";
 import {
   formatDayNumber,
   formatMonthYear,
@@ -48,6 +49,7 @@ export default function MonthCalendarSheet({
   const [remoteCache, setRemoteCache] = useState({});
   const [loading, setLoading] = useState(false);
   const [fallbackNotice, setFallbackNotice] = useState("");
+  const { rendered, closing } = useSheetPresence(open, 210);
 
   useEffect(() => {
     if (open) {
@@ -114,7 +116,7 @@ export default function MonthCalendarSheet({
     };
   }, [open, isConnected, config, cursor.year, cursor.month, monthKey]);
 
-  if (!open) {
+  if (!rendered) {
     return null;
   }
 
@@ -123,14 +125,14 @@ export default function MonthCalendarSheet({
 
   return (
     <div
-      className="modal-backdrop"
+      className={`modal-backdrop ${closing ? "modal-backdrop--closing" : "modal-backdrop--open"}`}
       role="presentation"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (open && e.target === e.currentTarget) onClose();
       }}
     >
       <div
-        className="modal-sheet month-cal-sheet"
+        className={`modal-sheet month-cal-sheet ${closing ? "modal-sheet--closing" : "modal-sheet--open"}`}
         role="dialog"
         aria-modal="true"
         aria-labelledby="month-cal-title"

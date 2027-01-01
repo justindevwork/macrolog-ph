@@ -330,8 +330,11 @@ export default function TodayView({
             <h1 className="topbar__title">
               {formatDateHeading(selectedDate, todayStr)}
             </h1>
-            <span className="title-trigger__caret" aria-hidden="true">
-              {calendarOpen ? "▴" : "▾"}
+            <span
+              className={`title-trigger__caret ${calendarOpen ? "title-trigger__caret--open" : ""}`}
+              aria-hidden="true"
+            >
+              ▾
             </span>
           </button>
           {selectedDate !== todayStr && (
@@ -451,6 +454,7 @@ export default function TodayView({
               strokeWidth="6"
             />
             <circle
+              className="ring-progress"
               cx="34"
               cy="34"
               r={ringRadius}
@@ -708,7 +712,7 @@ export default function TodayView({
                               <div className="entry-row__actions">
                                 <button
                                   type="button"
-                                  className={`btn btn--ghost btn--icon ${isStarred ? "star-btn--active" : ""}`}
+                                  className={`btn btn--ghost btn--icon star-btn ${isStarred ? "star-btn--active" : ""}`}
                                   title={isStarred ? "Saved as Staple" : "Save as Staple"}
                                   aria-label={isStarred ? `${entry.food_name} saved as staple` : `Save ${entry.food_name} as staple`}
                                   onClick={() => onToggleStaple(entry)}

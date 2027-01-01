@@ -3,9 +3,26 @@ import { MEAL_SLOTS } from "../../../core/constants.js";
 import { checkMacroCalorieSanity, isCleanSourceUrl } from "../../../core/validators.js";
 import { apiLookupFood } from "../api.js";
 import { extractSearchSuggestionChips } from "../sanitize.js";
+import useSheetPresence from "../useSheetPresence.js";
 import { formatNumber, getMealSlotLabel, round1 } from "../utils.js";
 
 const MULTIPLIERS = [0.5, 1, 1.5, 2];
+const SLOT_ICONS = Object.freeze({
+  brunch_breakfast: "☀",
+  lunch: "◉",
+  dinner: "☾",
+  snacks: "✦",
+});
+const EMPTY_MANUAL = Object.freeze({
+  food_name: "",
+  serving_desc: "1 serving",
+  calories_kcal: "",
+  protein_g: "",
+  carbs_g: "",
+  fat_g: "",
+  notes: "",
+  save_as_staple: false,
+});
 const PH_STARTERS = [
   "Jollibee 1pc spicy chickenjoy half rice",
   "McDonald's PH cheeseburger",
@@ -216,20 +233,23 @@ export default function AddFoodSheet({
   const [archiveConfirmId, setArchiveConfirmId] = useState(null);
 
   // Manual Entry state
-  const [manual, setManual] = useState({
-    food_name: "",
-    serving_desc: "1 serving",
-    calories_kcal: "",
-    protein_g: "",
-    carbs_g: "",
-    fat_g: "",
-    notes: "",
-    save_as_staple: false,
-  });
+  const [manual, setManual] = useState({ ...EMPTY_MANUAL });
   const [manualSaving, setManualSaving] = useState(false);
   const [manualError, setManualError] = useState("");
 
   const dialogRef = useRef(null);
+  const { rendered, closing } = useSheetPresence(open, 210);
+
+  const resetDrafts = () => {
+    setAiInput("");
+    setAiTurns([]);
+    setAiError(null);
+    setManual({ ...EMPTY_MANUAL });
+    setManualError("");
+    setStapleQuery("");
+    setArchiveConfirmId(null);
+    setConfirmClose(false);
+  };
 
   useEffect(() => {
     if (open) {
@@ -244,24 +264,23 @@ export default function AddFoodSheet({
     }
   }, [open, initialTab, initialMealSlot, prefillPrompt]);
 
-  const hasDirtyDraft =
-    tab === "manual"
-      ? Boolean(
-          manual.food_name.trim() ||
-            manual.calories_kcal ||
-            manual.protein_g ||
-            manual.carbs_g ||
-            manual.fat_g,
-        )
-      : tab === "ai"
-        ? Boolean(aiInput.trim())
-        : false;
+  const hasManualDraft = Boolean(
+    manual.food_name.trim() ||
+      manual.calories_kcal ||
+      manual.protein_g ||
+      manual.carbs_g ||
+      manual.fat_g ||
+      manual.notes.trim(),
+  );
+  const hasAiDraft = Boolean(aiInput.trim() || aiTurns.length > 0);
+  const hasDirtyDraft = hasManualDraft || hasAiDraft;
 
   useEffect(() => {
     onDirtyChange?.(open && hasDirtyDraft);
   }, [open, hasDirtyDraft, onDirtyChange]);
 
   const requestClose = () => {
+    if (!open) return;
     if (hasDirtyDraft && !confirmClose) {
       setConfirmClose(true);
       return;
@@ -296,7 +315,7 @@ export default function AddFoodSheet({
       .sort((a, b) => (Number(b.use_count) || 0) - (Number(a.use_count) || 0));
   }, [staples, stapleQuery]);
 
-  if (!open) {
+  if (!rendered) {
     return null;
   }
 
@@ -374,6 +393,7 @@ export default function AddFoodSheet({
       meal_slot: mealSlot,
     });
     if (res?.ok) {
+      resetDrafts();
       onDirtyChange?.(false);
       onClose();
     }
@@ -401,6 +421,8 @@ export default function AddFoodSheet({
         ...staple,
         use_count: (Number(staple.use_count) || 0) + 1,
       });
+      resetDrafts();
+      onDirtyChange?.(false);
       onClose();
     }
   };
@@ -468,16 +490,7 @@ export default function AddFoodSheet({
           is_active: "TRUE",
         });
       }
-      setManual({
-        food_name: "",
-        serving_desc: "1 serving",
-        calories_kcal: "",
-        protein_g: "",
-        carbs_g: "",
-        fat_g: "",
-        notes: "",
-        save_as_staple: false,
-      });
+      resetDrafts();
       onDirtyChange?.(false);
       setManualSaving(false);
       onClose();
@@ -489,21 +502,29 @@ export default function AddFoodSheet({
 
   return (
     <div
-      className="modal-backdrop"
+      className={`modal-backdrop ${closing ? "modal-backdrop--closing" : "modal-backdrop--open"}`}
       role="presentation"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) requestClose();
+        if (open && e.target === e.currentTarget) requestClose();
       }}
     >
       <div
         ref={dialogRef}
-        className="modal-sheet"
+        className={`modal-sheet modal-sheet--log ${closing ? "modal-sheet--closing" : "modal-sheet--open"}`}
+        data-meal-slot={mealSlot}
         role="dialog"
         aria-modal="true"
         aria-labelledby="add-food-title"
       >
+        <div className="sheet-handle" aria-hidden="true" />
         <div className="modal-sheet__header">
-          <div>
+          <div className="modal-sheet__title-row">
+            <span
+              className={`meal-icon meal-icon--sm meal-icon--${mealSlot}`}
+              aria-hidden="true"
+            >
+              {SLOT_ICONS[mealSlot] || "•"}
+            </span>
             <h2 id="add-food-title" className="modal-sheet__title">
               Log Food · <span className="tabular">{selectedDate}</span>
             </h2>
@@ -526,7 +547,7 @@ export default function AddFoodSheet({
                 type="button"
                 className="btn btn--danger btn--sm"
                 onClick={() => {
-                  setConfirmClose(false);
+                  resetDrafts();
                   onDirtyChange?.(false);
                   onClose();
                 }}
@@ -602,6 +623,8 @@ export default function AddFoodSheet({
                       type="button"
                       className="btn btn--primary btn--sm"
                       onClick={() => {
+                        resetDrafts();
+                        onDirtyChange?.(false);
                         onClose();
                         onGoSettings();
                       }}

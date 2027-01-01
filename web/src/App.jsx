@@ -138,6 +138,18 @@ export default function App() {
   const [toast, setToast] = useState(null);
   const toastTimerRef = useRef(null);
 
+  // Refs for race-safe optimistic updates (avoid stale closures & StrictMode double-writes)
+  const logsRef = useRef(logs);
+  const staplesRef = useRef(staples);
+  const entryOpQueuesRef = useRef(new Map());
+  const entryOpTokensRef = useRef(new Map());
+  const pendingDeleteFlagsRef = useRef(new Map());
+  const stapleOpQueuesRef = useRef(new Map());
+  const stapleOpTokensRef = useRef(new Map());
+
+  logsRef.current = logs;
+  staplesRef.current = staples;
+
   const showToast = useCallback((nextToast, durationMs = 6000) => {
     if (toastTimerRef.current) {
       clearTimeout(toastTimerRef.current);
@@ -152,8 +164,13 @@ export default function App() {
     config?.apps_script_url?.trim() && config?.app_secret?.trim(),
   );
 
-  // Persist helpers that surface QuotaExceededError clearly
-  const persistLogs = useCallback((nextEntries, lastSynced = null) => {
+  // Persist helpers that surface QuotaExceededError clearly and support functional updaters
+  const persistLogs = useCallback((updaterOrEntries, lastSynced = null) => {
+    const nextEntries =
+      typeof updaterOrEntries === "function"
+        ? updaterOrEntries(logsRef.current)
+        : updaterOrEntries;
+    logsRef.current = nextEntries;
     setLogs(nextEntries);
     const res = saveLogsCache({
       entries: nextEntries,
@@ -166,10 +183,27 @@ export default function App() {
     }
   }, []);
 
-  const persistStaples = useCallback((nextStaples) => {
+  const persistStaples = useCallback((updaterOrStaples) => {
+    const nextStaples =
+      typeof updaterOrStaples === "function"
+        ? updaterOrStaples(staplesRef.current)
+        : updaterOrStaples;
+    staplesRef.current = nextStaples;
     setStaples(nextStaples);
     const res = saveStaplesCache(nextStaples);
     if (!res.ok) setStorageWarning(res.message);
+  }, []);
+
+  const enqueueKeyedOp = useCallback((queuesMap, key, task) => {
+    const prev = queuesMap.get(key) || Promise.resolve();
+    const next = prev.catch(() => {}).then(task);
+    queuesMap.set(key, next);
+    next.finally(() => {
+      if (queuesMap.get(key) === next) {
+        queuesMap.delete(key);
+      }
+    });
+    return next;
   }, []);
 
   const persistGoals = useCallback((nextGoals) => {
@@ -251,7 +285,15 @@ export default function App() {
         setSyncStatus("idle");
         setLoadError("");
         setLogs((prev) => {
-          const next = reconcileDayLogs(prev, selectedDate, res.data.entries);
+          let next = reconcileDayLogs(prev, selectedDate, res.data.entries);
+          if (pendingDeleteFlagsRef.current.size > 0) {
+            next = next.map((row) =>
+              pendingDeleteFlagsRef.current.has(row.entry_id)
+                ? { ...row, is_deleted: pendingDeleteFlagsRef.current.get(row.entry_id) }
+                : row,
+            );
+          }
+          logsRef.current = next;
           saveLogsCache({
             entries: next,
             last_synced_mnl: getNowManilaTimestamp(),
@@ -318,50 +360,102 @@ export default function App() {
     return { ok: true };
   };
 
-  const handleRestoreEntry = async (entryId) => {
-    if (isConnected) {
-      const res = await apiRestoreEntry(config, entryId);
-      if (!res.ok) {
-        showToast({ type: "error", message: res.message }, 5000);
-        return;
-      }
-      const restored = res.data.entry;
-      persistLogs(logs.map((r) => (r.entry_id === entryId ? restored : r)));
-      showToast({ type: "info", message: `Restored "${restored.food_name}".` }, 3000);
+  const handleRestoreEntry = (entryId) => {
+    const existing = logsRef.current.find((r) => r.entry_id === entryId);
+    const entryName = existing?.food_name || "entry";
+    const nowTs = getNowManilaTimestamp();
+
+    // Optimistic UI update + toast immediately
+    persistLogs((prev) =>
+      prev.map((r) =>
+        r.entry_id === entryId
+          ? { ...r, is_deleted: "FALSE", updated_at_mnl: nowTs }
+          : r,
+      ),
+    );
+    showToast({ type: "info", message: `Restored "${entryName}".` }, 3000);
+
+    if (!isConnected) {
       return;
     }
 
-    const restored = logs.map((r) =>
-      r.entry_id === entryId
-        ? { ...r, is_deleted: "FALSE", updated_at_mnl: getNowManilaTimestamp() }
-        : r,
-    );
-    persistLogs(restored);
-    showToast({ type: "info", message: "Entry restored." }, 3000);
-  };
+    const token = (entryOpTokensRef.current.get(entryId) || 0) + 1;
+    entryOpTokensRef.current.set(entryId, token);
+    pendingDeleteFlagsRef.current.set(entryId, "FALSE");
 
-  const handleDeleteEntry = async (entry) => {
-    if (isConnected) {
-      const res = await apiDeleteEntry(config, entry.entry_id);
+    enqueueKeyedOp(entryOpQueuesRef.current, entryId, async () => {
+      const res = await apiRestoreEntry(config, entryId);
+      const isLatest = entryOpTokensRef.current.get(entryId) === token;
+      if (isLatest) {
+        pendingDeleteFlagsRef.current.delete(entryId);
+      }
       if (!res.ok) {
-        showToast({ type: "error", message: res.message }, 5000);
+        if (isLatest) {
+          persistLogs((prev) =>
+            prev.map((r) =>
+              r.entry_id === entryId
+                ? { ...r, is_deleted: "TRUE", updated_at_mnl: getNowManilaTimestamp() }
+                : r,
+            ),
+          );
+          showToast({ type: "error", message: res.message || `Could not restore "${entryName}".` }, 5000);
+        }
         return;
       }
-    }
-    const next = logs.map((r) =>
-      r.entry_id === entry.entry_id
-        ? { ...r, is_deleted: "TRUE", updated_at_mnl: getNowManilaTimestamp() }
-        : r,
+      if (isLatest && res.data?.entry) {
+        persistLogs((prev) =>
+          prev.map((r) => (r.entry_id === entryId ? res.data.entry : r)),
+        );
+      }
+    });
+  };
+
+  const handleDeleteEntry = (entry) => {
+    const entryId = entry.entry_id;
+    const nowTs = getNowManilaTimestamp();
+
+    // Optimistic UI update + Undo toast immediately
+    persistLogs((prev) =>
+      prev.map((r) =>
+        r.entry_id === entryId
+          ? { ...r, is_deleted: "TRUE", updated_at_mnl: nowTs }
+          : r,
+      ),
     );
-    persistLogs(next);
     showToast(
       {
         type: "undo",
         message: `Deleted "${entry.food_name}"`,
-        entryId: entry.entry_id,
+        entryId,
       },
       7000,
     );
+
+    if (!isConnected) {
+      return;
+    }
+
+    const token = (entryOpTokensRef.current.get(entryId) || 0) + 1;
+    entryOpTokensRef.current.set(entryId, token);
+    pendingDeleteFlagsRef.current.set(entryId, "TRUE");
+
+    enqueueKeyedOp(entryOpQueuesRef.current, entryId, async () => {
+      const res = await apiDeleteEntry(config, entryId);
+      const isLatest = entryOpTokensRef.current.get(entryId) === token;
+      if (isLatest) {
+        pendingDeleteFlagsRef.current.delete(entryId);
+      }
+      if (!res.ok && isLatest) {
+        persistLogs((prev) =>
+          prev.map((r) =>
+            r.entry_id === entryId
+              ? { ...r, is_deleted: "FALSE", updated_at_mnl: getNowManilaTimestamp() }
+              : r,
+          ),
+        );
+        showToast({ type: "error", message: res.message || `Could not delete "${entry.food_name}".` }, 5000);
+      }
+    });
   };
 
   const handleUpsertStaple = async (stapleDraft) => {
@@ -373,12 +467,12 @@ export default function App() {
         return res;
       }
       const saved = res.data.staple;
-      const exists = staples.some((s) => s.staple_id === saved.staple_id);
-      persistStaples(
-        exists
-          ? staples.map((s) => (s.staple_id === saved.staple_id ? saved : s))
-          : [...staples, saved],
-      );
+      persistStaples((prev) => {
+        const exists = prev.some((s) => s.staple_id === saved.staple_id);
+        return exists
+          ? prev.map((s) => (s.staple_id === saved.staple_id ? saved : s))
+          : [...prev, saved];
+      });
       return { ok: true, staple: saved };
     }
 
@@ -391,45 +485,122 @@ export default function App() {
       is_active: stapleDraft.is_active ?? "TRUE",
       use_count: Number(stapleDraft.use_count) || 0,
     };
-    const exists = staples.some((s) => s.staple_id === stapleId);
-    persistStaples(
-      exists
-        ? staples.map((s) => (s.staple_id === stapleId ? saved : s))
-        : [...staples, saved],
-    );
+    persistStaples((prev) => {
+      const exists = prev.some((s) => s.staple_id === stapleId);
+      return exists
+        ? prev.map((s) => (s.staple_id === stapleId ? saved : s))
+        : [...prev, saved];
+    });
     return { ok: true, staple: saved };
   };
 
-  const handleToggleStaple = async (entry) => {
-    const existing = staples.find(
-      (s) =>
-        String(s.is_active).toUpperCase() !== "FALSE" &&
-        String(s.food_name || "").trim().toLowerCase() ===
-          String(entry.food_name || "").trim().toLowerCase(),
-    );
-    if (existing) {
-      await handleUpsertStaple({ ...existing, is_active: "FALSE" });
-      showToast({ type: "info", message: `Removed "${entry.food_name}" from Staples.` }, 3000);
-    } else {
-      await handleUpsertStaple({
-        food_name: entry.food_name,
-        brand_context: entry.brand_context || "",
-        default_serving: entry.serving_desc || "1 serving",
-        calories_kcal: entry.calories_kcal,
-        protein_g: entry.protein_g,
-        carbs_g: entry.carbs_g,
-        fat_g: entry.fat_g,
-        default_meal_slot: entry.meal_slot || "lunch",
-        use_count: 1,
-        is_active: "TRUE",
-      });
-      showToast({ type: "info", message: `Saved "${entry.food_name}" to Staples.` }, 3000);
+  const applyOptimisticStaple = (queueKey, prevSnapshot, nextStaple, successMsg, failMsg) => {
+    const stapleId = nextStaple.staple_id;
+    persistStaples((prev) => {
+      const exists = prev.some((s) => s.staple_id === stapleId);
+      return exists
+        ? prev.map((s) => (s.staple_id === stapleId ? nextStaple : s))
+        : [...prev, nextStaple];
+    });
+    showToast({ type: "info", message: successMsg }, 3000);
+
+    if (!isConnected) {
+      return;
     }
+
+    const token = (stapleOpTokensRef.current.get(queueKey) || 0) + 1;
+    stapleOpTokensRef.current.set(queueKey, token);
+
+    enqueueKeyedOp(stapleOpQueuesRef.current, queueKey, async () => {
+      const res = await apiUpsertStaple(config, nextStaple);
+      const isLatest = stapleOpTokensRef.current.get(queueKey) === token;
+      if (!isLatest) return;
+
+      if (!res.ok) {
+        persistStaples((prev) => {
+          if (prevSnapshot) {
+            return prev.map((s) => (s.staple_id === stapleId ? prevSnapshot : s));
+          }
+          return prev.filter((s) => s.staple_id !== stapleId);
+        });
+        showToast({ type: "error", message: res.message || failMsg }, 5000);
+        return;
+      }
+
+      if (res.data?.staple) {
+        const saved = res.data.staple;
+        persistStaples((prev) => {
+          const exists = prev.some((s) => s.staple_id === saved.staple_id);
+          return exists
+            ? prev.map((s) => (s.staple_id === saved.staple_id ? saved : s))
+            : [...prev, saved];
+        });
+      }
+    });
   };
 
-  const handleArchiveStaple = async (staple) => {
-    await handleUpsertStaple({ ...staple, is_active: "FALSE" });
-    showToast({ type: "info", message: `Removed "${staple.food_name}" from Staples.` }, 3000);
+  const handleToggleStaple = (entry) => {
+    const normName = String(entry.food_name || "").trim().toLowerCase();
+    const activeMatch = staplesRef.current.find(
+      (s) =>
+        String(s.is_active).toUpperCase() !== "FALSE" &&
+        String(s.food_name || "").trim().toLowerCase() === normName,
+    );
+    const nowTs = getNowManilaTimestamp();
+
+    if (activeMatch) {
+      const queueKey = normName || activeMatch.staple_id;
+      applyOptimisticStaple(
+        queueKey,
+        activeMatch,
+        { ...activeMatch, is_active: "FALSE", updated_at_mnl: nowTs },
+        `Removed "${entry.food_name}" from Staples.`,
+        `Could not remove "${entry.food_name}" from Staples.`,
+      );
+      return;
+    }
+
+    const inactiveMatch = staplesRef.current.find(
+      (s) =>
+        String(s.is_active).toUpperCase() === "FALSE" &&
+        String(s.food_name || "").trim().toLowerCase() === normName,
+    );
+    const stapleId = inactiveMatch?.staple_id || makeLocalId("stp");
+    const queueKey = normName || stapleId;
+    const nextStaple = {
+      staple_id: stapleId,
+      schema_version: SCHEMA_VERSION,
+      food_name: entry.food_name,
+      brand_context: entry.brand_context || inactiveMatch?.brand_context || "",
+      default_serving: entry.serving_desc || inactiveMatch?.default_serving || "1 serving",
+      calories_kcal: entry.calories_kcal,
+      protein_g: entry.protein_g,
+      carbs_g: entry.carbs_g,
+      fat_g: entry.fat_g,
+      default_meal_slot: entry.meal_slot || inactiveMatch?.default_meal_slot || "lunch",
+      use_count: inactiveMatch ? Number(inactiveMatch.use_count) || 1 : 1,
+      is_active: "TRUE",
+      updated_at_mnl: nowTs,
+    };
+    applyOptimisticStaple(
+      queueKey,
+      inactiveMatch || null,
+      nextStaple,
+      `Saved "${entry.food_name}" to Staples.`,
+      `Could not save "${entry.food_name}" to Staples.`,
+    );
+  };
+
+  const handleArchiveStaple = (staple) => {
+    const normName = String(staple.food_name || "").trim().toLowerCase();
+    const queueKey = normName || staple.staple_id;
+    applyOptimisticStaple(
+      queueKey,
+      staple,
+      { ...staple, is_active: "FALSE", updated_at_mnl: getNowManilaTimestamp() },
+      `Removed "${staple.food_name}" from Staples.`,
+      `Could not remove "${staple.food_name}" from Staples.`,
+    );
   };
 
   const handleSaveGoals = async (goalsPayload) => {

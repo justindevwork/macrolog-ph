@@ -1,5 +1,4 @@
 import React, { useEffect, useRef, useState } from "react";
-import { SCHEMA_VERSION, STORAGE_KEY_PREFIX } from "../../../core/constants.js";
 import { apiExportDebugBundle, isValidAppsScriptUrl } from "../api.js";
 import { buildPiiFreeDebugBundle, copyTextWithFallback } from "../sanitize.js";
 import {
@@ -93,7 +92,7 @@ export default function SettingsView({
     downloadTextFile(`macrolog-ph-backup-${stamp}.json`, json, "application/json");
     setBackupMsg({
       type: "success",
-      text: "Backup exported (schema v" + SCHEMA_VERSION + ", secrets excluded).",
+      text: "Backup exported (connection settings excluded).",
     });
   };
 
@@ -167,13 +166,13 @@ export default function SettingsView({
     if (copied.ok) {
       setDebugMsg({
         type: "success",
-        text: `PII-free debug bundle copied (${copied.method}).`,
+        text: "Debug info copied to clipboard.",
       });
     } else {
       setDebugFallbackText(text);
       setDebugMsg({
         type: "warn",
-        text: "Automatic copy blocked by browser. Select and copy the bundle below.",
+        text: "Couldn't copy automatically. Select and copy the text below.",
       });
     }
   };
@@ -182,9 +181,7 @@ export default function SettingsView({
     const res = onWipeCache();
     setWipeConfirmStep(false);
     if (res?.ok) {
-      setWipeMsg(
-        `Cleared ${res.removed_keys.length} cached ${STORAGE_KEY_PREFIX}* key(s). Saved connection settings kept intact.`,
-      );
+      setWipeMsg("Local cache cleared. Your connection settings are still saved.");
     } else {
       setWipeMsg("Could not wipe local cache.");
     }
@@ -209,7 +206,7 @@ export default function SettingsView({
       <form className="card" onSubmit={handleSaveConfig}>
         <h2 className="card__title">Google Sheets Backend</h2>
         <p className="field-hint" style={{ marginTop: 0 }}>
-          Stored only on this device under <code className="tabular">{STORAGE_KEY_PREFIX}config</code>. Never hardcoded in source or included in backups.
+          Saved only on this device and never included in backups.
         </p>
 
         <div className="field">
@@ -228,13 +225,13 @@ export default function SettingsView({
         </div>
 
         <div className="field">
-          <label htmlFor="cfg-secret">App Secret (APP_SECRET)</label>
+          <label htmlFor="cfg-secret">App Secret</label>
           <div style={{ display: "flex", gap: 6 }}>
             <input
               id="cfg-secret"
               className="input"
               type={showSecret ? "text" : "password"}
-              placeholder="Enter your Apps Script APP_SECRET"
+              placeholder="Enter your App Secret"
               autoComplete="off"
               value={secretInput}
               onChange={(e) => {
@@ -274,7 +271,7 @@ export default function SettingsView({
       <div className="card">
         <h2 className="card__title">JSON Full Backup & Restore</h2>
         <p className="field-hint" style={{ marginTop: 0 }}>
-          Exports goals, staples, and food logs stamped <code className="tabular">schema_version: &quot;{SCHEMA_VERSION}&quot;</code>. Connection URL and secret are intentionally excluded.
+          Export or restore your goals, staples, and meal logs as a JSON file. Connection details are excluded.
         </p>
 
         <div className="row-actions">
@@ -339,11 +336,11 @@ export default function SettingsView({
         )}
       </div>
 
-      {/* PII-Free Debug Bundle */}
+      {/* Debug Info */}
       <div className="card">
-        <h2 className="card__title">PII-Free Debug Bundle</h2>
+        <h2 className="card__title">Debug Info</h2>
         <p className="field-hint" style={{ marginTop: 0 }}>
-          Copies non-secret diagnostics, boolean config flags, and recent token usage telemetry (zero API keys, zero food names, zero notes).
+          Copies basic app diagnostics and token usage for troubleshooting. Contains no secrets or personal meal data.
         </p>
 
         <button
@@ -352,7 +349,7 @@ export default function SettingsView({
           disabled={debugLoading}
           onClick={handleCopyDebugBundle}
         >
-          {debugLoading ? "Preparing Bundle…" : "Copy Debug Bundle"}
+          {debugLoading ? "Preparing…" : "Copy Debug Info"}
         </button>
 
         {debugMsg && (
@@ -383,11 +380,11 @@ export default function SettingsView({
         )}
       </div>
 
-      {/* Scoped Local Cache Wipe */}
+      {/* Local Cache */}
       <div className="card">
-        <h2 className="card__title">Local Cache Management</h2>
+        <h2 className="card__title">Local Cache</h2>
         <p className="field-hint" style={{ marginTop: 0 }}>
-          Removes only <code className="tabular">{STORAGE_KEY_PREFIX}*</code> cache keys (logs, staples, goals, quarantine). Never touches other apps on this domain.
+          Clears cached logs, staples, and goals on this device without removing your connection settings.
         </p>
 
         {!wipeConfirmStep ? (
